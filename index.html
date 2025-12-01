@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Soccer Tactics Board</title>
+<style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;background:#0b7a2a;color:#111;font-family:Inter,system-ui,sans-serif}#bar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:#0a6b26;color:#fff}#stage{position:relative;flex:1;min-height:0}#c2d{position:absolute;inset:0}#c3d{position:absolute;inset:0;display:none}</style>
+</head><body><div id="app">
+  <div id="bar">Soccer Tactics Board (TypeScript + Fabric v6 + Three.js)</div>
+  <div id="stage">
+    <canvas id="c2d"></canvas>
+    <div id="c3d"></div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/fabric@6.0.2/dist/index.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.159.0/examples/js/controls/OrbitControls.js"></script>
+<script type="module">
+(() => {
+  interface Colors { players: string[]; ball: string; extras: { goal: string; cone: string; flag: string; }; }
+  interface Element { id: string; kind: 'line'|'rect'|'ellipse'|'text'|'flag'|'cone'|'goal'|'ladder'; x?: number; y?: number; x1?: number; y1?: number; x2?: number; y2?: number; w?: number; h?: number; rx?: number; ry?: number; text?: string; size?: number; fill?: string; stroke?: string; sw?: number; pattern?: 'solid'|'dashed'|'dotted'; __fab?: fabric.Object; }
+  interface Actor { id: string; type: 'player'|'ball'; x: number; y: number; team?: number; number?: string; __fab?: fabric.Object; }
+  interface Frame { t: number; positions: Record<string, { x: number; y: number }>; }
+  interface State { mode: '2d'|'3d'; tool: string; colors: Colors; elements: Element[]; actors: Actor[]; frames: Frame[]; cur: number; playing: boolean; }
+
+  const state: State = { mode: '2d', tool: 'select', colors: { players: ['#1f77b4', '#ff7f0e', '#2ca02c'], ball: '#ffffff', extras: { goal: '#888', cone: '#f60', flag: '#c00' } }, elements: [], actors: [], frames: [{ t: 2, positions: {} }], cur: 0, playing: false };
+
+  const canvasEl = document.getElementById('c2d') as HTMLCanvasElement;
+  const fabricCanvas = new fabric.Canvas(canvasEl, { selection: true });
+
+  function resize2D(): void {
+    const r = canvasEl.getBoundingClientRect();
+    canvasEl.width = r.width * devicePixelRatio;
+    canvasEl.height = r.height * devicePixelRatio;
+    fabricCanvas.setWidth(r.width);
+    fabricCanvas.setHeight(r.height);
+    drawPitch();
+  }
+
+  new ResizeObserver(resize2D).observe(document.getElementById('stage')!);
+
+  function drawPitch(): void {
+    const w = fabricCanvas.getWidth(), h = fabricCanvas.getHeight();
+    fabricCanvas.backgroundColor = '#0b7a2a';
+    const s = Math.max(1, w * 0.002);
+
+    const border = new fabric.Rect({ left: w*0.05, top: h*0.05, width: w*0.9, height: h*0.9, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+    const half = new fabric.Line([w*0.05, h*0.5, w*0.95, h*0.5], { stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+    const circle = new fabric.Circle({ left: w*0.5 - Math.min(w,h)*0.09, top: h*0.5 - Math.min(w,h)*0.09, radius: Math.min(w,h)*0.09, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+
+    const boxW = w*0.18, boxH = h*0.36;
+    const penaltyLeft = new fabric.Rect({ left: w*0.05, top: h*0.5 - boxH/2, width: boxW, height: boxH, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+    const penaltyRight = new fabric.Rect({ left: w*0.95 - boxW, top: h*0.5 - boxH/2, width: boxW, height: boxH, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+
+    const gW = w*0.06, gH = h*0.18;
+    const goalLeft = new fabric.Rect({ left: w*0.05, top: h*0.5 - gH/2, width: gW, height: gH, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+    const goalRight = new fabric.Rect({ left: w*0.95 - gW, top: h*0.5 - gH/2, width: gW, height: gH, fill: '', stroke: '#fff', strokeWidth: s, selectable: false, evented: false });
+
+    fabricCanvas.clear();
+    fabricCanvas.add(border, half, circle, penaltyLeft, penaltyRight, goalLeft, goalRight);
+    redrawObjects();
+  }
+
+  function redrawObjects(): void {
+    state.elements.forEach((o: Element) => { if (!o.__fab) { o.__fab = makeFabricObject(o); if (o.__fab) fabricCanvas.add(o.__fab); } updateFabricProps(o); });
+    state.actors.forEach((a: Actor) => { if (!a.__fab) { a.__fab = makeActor(a); if (a.__fab) fabricCanvas.add(a.__fab); } updateActor(a); });
+    fabricCanvas.renderAll();
+  }
+
+  function makeFabricObject(o: Element): fabric.Object | null {
+    if (o.kind === 'line') return new fabric.Line([o.x1||0, o.y1||0, o.x2||0, o.y2||0], { stroke: o.stroke||'#fff', strokeWidth: o.sw||2, strokeDashArray: o.pattern==='dashed'?[8,6]:o.pattern==='dotted'?[2,4]:undefined, selectable: true });
+    if (o.kind === 'rect') return new fabric.Rect({ left: o.x||0, top: o.y||0, width: o.w||50, height: o.h||50, fill: o.fill||'', stroke: o.stroke||'#fff', strokeWidth: o.sw||2 });
+    if (o.kind === 'ellipse') return new fabric.Ellipse({ left: o.x||0, top: o.y||0, rx: o.rx||25, ry: o.ry||25, fill: o.fill||'', stroke: o.stroke||'#fff', strokeWidth: o.sw||2 });
+    if (o.kind === 'text') return new fabric.Text(o.text||'Text', { left: o.x||0, top: o.y||0, fill: o.fill||'#fff', fontSize: o.size||16, fontWeight: '600' });
+    if (o.kind === 'flag') return new fabric.Triangle({ left: o.x||0, top: o.y||0, width: 16, height: 20, fill: state.colors.extras.flag });
+    if (o.kind === 'cone') return new fabric.Circle({ left: o.x||0, top: o.y||0, radius: 8, fill: state.colors.extras.cone });
+    if (o.kind === 'goal') return new fabric.Rect({ left: o.x||0, top: o.y||0, width: 40, height: 10, fill: '', stroke: state.colors.extras.goal, strokeWidth: 3 });
+    return null;
+  }
+
+  function updateFabricProps(o: Element): void { if (!o.__fab) return; if (o.kind === 'line') { o.__fab.set({ x1: o.x1, y1: o.y1, x2: o.x2, y2: o.y2 } as any); } else { o.__fab.set({ left: o.x, top: o.y }); } o.__fab.setCoords(); }
+  function makeActor(a: Actor): fabric.Object { const fill = a.type === 'ball' ? state.colors.ball : (state.colors.players[a.team||0]||'#1f77b4'); const r = a.type === 'ball' ? 6 : 10; return new fabric.Circle({ left: a.x - r, top: a.y - r, radius: r, fill, stroke: '#111', strokeWidth: 1, hasControls: false }); }
+  function updateActor(a: Actor): void { if (!a.__fab) return; const r = a.type === 'ball' ? 6 : 10; const fill = a.type === 'ball' ? state.colors.ball : (state.colors.players[a.team||0]||'#1f77b4'); a.__fab.set({ left: a.x - r, top: a.y - r, fill }); a.__fab.setCoords(); }
+
+  fabricCanvas.on('object:modified', (e: any) => { const f = e.target; const a = state.actors.find((x: Actor) => x.__fab === f); if (a) { const r = a.type === 'ball' ? 6 : 10; a.x = f.left + r; a.y = f.top + r; postState(); }});
+
+  const c3d = document.getElementById('c3d') as HTMLDivElement;
+  let renderer: THREE.WebGLRenderer | null = null, scene: THREE.Scene | null = null, camera: THREE.PerspectiveCamera | null = null, controls: any = null;
+
+  function ensure3D(): void {
+    if (renderer) return;
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    c3d.appendChild(renderer.domElement);
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b7a2a);
+    camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.set(0, 80, 120);
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0, 0);
+    const light = new THREE.DirectionalLight(0xffffff, 1);
+    light.position.set(50, 80, 40);
+    scene.add(light);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const geom = new THREE.PlaneGeometry(120, 90), mat = new THREE.MeshBasicMaterial({ color: 0x0b7a2a }), pitch = new THREE.Mesh(geom, mat);
+    pitch.rotation.x = -Math.PI / 2;
+    scene.add(pitch);
+    animate3D();
+  }
+
+  function animate3D(): void { if (!renderer||!scene||!camera) return; const r = c3d.getBoundingClientRect(); renderer.setSize(r.width, r.height); camera.aspect = r.width / r.height; camera.updateProjectionMatrix(); renderer.render(scene, camera); requestAnimationFrame(animate3D); }
+  function switchMode(mode: '2d'|'3d'): void { state.mode = mode; if (mode === '3d') { ensure3D(); c3d.style.display = 'block'; canvasEl.style.display = 'none'; } else { c3d.style.display = 'none'; canvasEl.style.display = 'block'; drawPitch(); } postAck({ type: 'mode', value: mode }); }
+
+  function addFrame(): void { const last = state.frames[state.frames.length-1]; state.frames.push({ t: last?.t||2, positions: JSON.parse(JSON.stringify(last?.positions||{})) }); state.cur = state.frames.length-1; postAck({ type: 'frames', value: state.frames.length }); }
+  function delFrame(): void { if (state.frames.length>1) { state.frames.splice(state.cur,1); state.cur=Math.max(0,state.cur-1); postAck({ type: 'frames', value: state.frames.length }); }}
+  function stepFrame(dir: number): void { state.cur = Math.min(state.frames.length-1, Math.max(0, state.cur+dir)); showFrame(state.cur); postAck({ type: 'frame', value: state.cur }); }
+  function showFrame(i: number): void { const fr = state.frames[i]; if (!fr) return; state.actors.forEach((a: Actor) => { const p = fr.positions[a.id]; if (p) { a.x = p.x; a.y = p.y; }}); redrawObjects(); }
+  async function play(): Promise<void> { if (state.playing) return; state.playing = true; for (let i=0; i<state.frames.length-1 && state.playing; i++) { const a = state.frames[i], b = state.frames[i+1], dt = (a.t||2)*1000, ids = Object.keys({...a.positions,...b.positions}), start = performance.now(), startPos: Record<string, {x:number;y:number}> = {}; ids.forEach((id: string) => { const actor = state.actors.find((x:Actor)=>x.id===id); if (actor) startPos[id]={x:actor.x,y:actor.y}; }); while (performance.now()-start<dt && state.playing) { const k=(performance.now()-start)/dt; ids.forEach((id:string)=>{ const s=a.positions[id]||startPos[id], e=b.positions[id]||s, act=state.actors.find((x:Actor)=>x.id===id); if(act&&s&&e){ act.x=s.x+(e.x-s.x)*k; act.y=s.y+(e.y-s.y)*k; }}); redrawObjects(); await new Promise((r)=>requestAnimationFrame(r)); } state.cur++; } state.playing=false; }
+  function stop(): void { state.playing = false; }
+
+  const ORIGIN = '*';
+  function postAck(payload: any): void { if (parent) parent.postMessage({ source: 'tactics-embed', kind: 'ack', ...payload }, ORIGIN); }
+  function postState(): void { if (parent) parent.postMessage({ source: 'tactics-embed', kind: 'state', elements: state.elements, actors: state.actors, frames: state.frames, cur: state.cur }, ORIGIN); }
+
+  window.addEventListener('message', (ev: MessageEvent) => {
+    const msg = ev.data || {}; if (msg && msg.source === 'retool') { const { type, value, command, payload } = msg;
+      if (type === 'colors') { state.colors = value||state.colors; redrawObjects(); postAck({ type: 'colors' }); }
+      if (type === 'mode') switchMode(value==='3d'?'3d':'2d');
+      if (type === 'tool') { state.tool = value; postAck({ type: 'tool', value }); }
+      if (type === 'actors:set') { state.actors = value||[]; redrawObjects(); postState(); }
+      if (type === 'elements:set') { state.elements = value||[]; redrawObjects(); postState(); }
+      if (type === 'frames:set') { state.frames = value||[{t:2,positions:{}}]; state.cur=0; showFrame(0); postState(); }
+      if (type === 'frame:duration') { const f=state.frames[state.cur]; if (f) { f.t=+value||2; postAck({type:'frame:duration',value:f.t}); }}
+      if (command === 'add:player') { const id='p'+Date.now(); state.actors.push({id,type:'player',x:100,y:100,team:payload?.team||0}); state.frames[state.cur].positions[id]={x:100,y:100}; redrawObjects(); postState(); }
+      if (command === 'add:ball') { const id='b'+Date.now(); state.actors.push({id,type:'ball',x:160,y:100}); state.frames[state.cur].positions[id]={x:160,y:100}; redrawObjects(); postState(); }
+      if (command === 'add:extra') { const k=payload?.kind||'cone'; state.elements.push({id:'e'+Date.now(),kind:k as any,x:120,y:80}); redrawObjects(); postState(); }
+      if (command === 'frame:add') addFrame();
+      if (command === 'frame:del') delFrame();
+      if (command === 'frame:prev') stepFrame(-1);
+      if (command === 'frame:next') stepFrame(1);
+      if (command === 'play') play();
+      if (command === 'stop') stop();
+      if (command === 'new') { state.elements=[]; state.actors=[]; state.frames=[{t:2,positions:{}}]; state.cur=0; redrawObjects(); postState(); }
+      if (command === 'export:png') exportPNG();
+      if (command === 'export:svg') exportSVG();
+    }
+  });
+
+  function exportPNG(): void { try { const data = fabricCanvas.toDataURL({ format: 'png' }); if (parent) parent.postMessage({ source: 'tactics-embed', kind: 'export', format: 'png', data }, ORIGIN); } catch(e) { postAck({ type: 'error', value: 'export png failed' }); }}
+  function exportSVG(): void { try { const svg = fabricCanvas.toSVG(); if (parent) parent.postMessage({ source: 'tactics-embed', kind: 'export', format: 'svg', data: svg }, ORIGIN); } catch(e) { postAck({ type: 'error', value: 'export svg failed' }); }}
+
+  switchMode('2d');
+})();
+</script>
+</body></html>
